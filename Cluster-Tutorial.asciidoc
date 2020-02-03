@@ -127,9 +127,6 @@ cd <AERON_HOME>
 ./gradlew
 ----
 
-This will create an HTML formatted version of the tutorial at
-<AERON_HOME>/aeron-samples/build/asciidoc/html5/ClusterTutorial.html
-
 This tutorial will include snippets of code from the working example.  The core scripts and classes for this tutorial
 are:
 
