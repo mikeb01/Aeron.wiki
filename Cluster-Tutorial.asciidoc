@@ -1,15 +1,10 @@
 = Aeron Cluster Tutorial
 :sampleBaseDir: ../../..
 :sampleSourceDir: {sampleBaseDir}/src/main/java
-:aeronVersion: [aeronVersion]
+:aeronVersion: 1.25.2-SNAPSHOT
 :sectnums:
 :source-highlighter: prettify
 :autofit-option:
-
-
-
-
-
 
 IMPORTANT: This tutorial is currently a work in progress, information may be missing or incomplete.
 
@@ -130,12 +125,6 @@ want to build Aeron now to make sure that you have the environment working corre
 ----
 cd <AERON_HOME>
 ./gradlew
-----
-
-And to build the tutorial (if you haven't already)
-
-----
-./gradlew asciidoctor
 ----
 
 This will create an HTML formatted version of the tutorial at
@@ -1130,4 +1119,3 @@ Before moving onto configuring our service to run in a cluster, a couple of poin
 . Write data to the snapshot in a deterministic order to allow for verification later.
 ====
 ////
-Foobar
