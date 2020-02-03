@@ -140,7 +140,7 @@ are:
 
 You may wish to open these up in your favourite IDE or editor while we proceed with the tutorial.
 
-== 3. Implementing a Clustered Service
+== Implementing a Clustered Service
 
 The first step to setting up a cluster is to implement the application logic.  For this tutorial we are going implement
 a simple auction service.  It will have one auction and will track a best price and an id for the customer that bid that
