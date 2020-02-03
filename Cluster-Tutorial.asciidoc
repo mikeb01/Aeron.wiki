@@ -1130,4 +1130,3 @@ Before moving onto configuring our service to run in a cluster, a couple of poin
 . Write data to the snapshot in a deterministic order to allow for verification later.
 ====
 ////
-Foobar
