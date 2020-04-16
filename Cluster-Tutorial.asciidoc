@@ -1,7 +1,23 @@
+////
+* Copyright 2014-2020 Real Logic Limited.
+*
+* Licensed under the Apache License, Version 2.0 (the "License");
+* you may not use this file except in compliance with the License.
+* You may obtain a copy of the License at
+*
+* https://www.apache.org/licenses/LICENSE-2.0
+*
+* Unless required by applicable law or agreed to in writing, software
+* distributed under the License is distributed on an "AS IS" BASIS,
+* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+* See the License for the specific language governing permissions and
+* limitations under the License.
+////
+
 = Aeron Cluster Tutorial
 :sampleBaseDir: ../../..
 :sampleSourceDir: {sampleBaseDir}/src/main/java
-:aeronVersion: 1.25.2-SNAPSHOT
+:aeronVersion: 1.27.1-SNAPSHOT
 :sectnums:
 :source-highlighter: prettify
 :autofit-option:
@@ -172,17 +188,21 @@ are handled and how a snapshot is stored.
 ----
     public void onStart(final Cluster cluster, final Image snapshotImage)
     {
-        this.cluster = cluster;     // <1>
-        if (null != snapshotImage)  // <2>
+        this.cluster = cluster;                      // <1>
+        this.idleStrategy = cluster.idleStrategy();  // <2>
+
+        if (null != snapshotImage)                   // <3>
         {
             loadSnapshot(cluster, snapshotImage);
         }
     }
 ----
 
-<1> Take a reference to the cluster, we will need this in the future.
+<1> Take a reference to the cluster, so that we can have access to features of the cluster within the other callbacks.
 
-<2> The snapshot can be null (this occurs the first time that the service is started).
+<2> Take a reference to the cluster's idle strategy.  This will be used anytime we enter a busy loop within service.
+
+<3> The snapshot can be null (this occurs the first time that the service is started).
 
 === Handling Messages
 
@@ -221,7 +241,7 @@ this value as the timestamp within your application state and it will be consist
 
             while (session.offer(egressMessageBuffer, 0, EGRESS_MESSAGE_LENGTH) < 0)   // <5>
             {
-                cluster.idle();                                                        // <6>
+                idleStrategy.idle();                                                   // <6>
             }
         }
     }
@@ -245,9 +265,9 @@ and not offer a response in that case.
 <5> Calling `offer` on the client session will send the response on the egress channel.  Make sure that the return value
 for `offer` is checked as it is a non-blocking call and not guaranteed to succeed.
 
-<6> When doing any busy loops within the clustered application use `Cluster::idle(int)` within the wait loop to allow
-the service to pause in a friendly manner.  It will take care of handling thread interrupts and ensure the node fails
-correctly.
+<6> When doing any busy loops within the clustered application use the Cluster's `IdleStrategy::idle(int)` within the
+wait loop to allow the service to pause in a friendly manner.  It will take care of handling thread interrupts and
+ensure the node fails correctly.
 
 === Storing State
 
@@ -269,7 +289,7 @@ messages.  For now, our state is so simple that neither of those will impact us.
 
         while (snapshotPublication.offer(snapshotBuffer, 0, SNAPSHOT_MESSAGE_LENGTH) < 0)  // <2>
         {
-            cluster.idle();
+            idleStrategy.idle();
         }
     }
 ----
@@ -278,7 +298,7 @@ messages.  For now, our state is so simple that neither of those will impact us.
 id and bid price.
 
 <2> Write the message to the publication, again we need to check the return from the `offer` call and use
-`Cluster::idle` inside of the busy wait loop.
+the Cluster's `IdleStrategy::idle` inside of the busy wait loop.
 
 === Loading State
 
@@ -313,7 +333,7 @@ the data is received.
                 break;
             }
 
-            cluster.idle(fragmentsPolled);                                                     // <6>
+            idleStrategy.idle(fragmentsPolled);                                                // <6>
         }
 
         assert snapshotImage.isEndOfStream();                                                  // <7>
@@ -333,8 +353,8 @@ of the data will come in a single message.
 
 <5> Once we've loaded all of the data for the application we can break out of the snapshot loading loop.
 
-<6> Again make sure we use `Cluster::idle` in the tight loops.  It could take time for the snapshot to be propagated to
-the service so the number of fragments can be zero.
+<6> Again make sure we use the Cluster's `IdleStrategy::idle` in the tight loops.  It could take time for the snapshot
+to be propagated to the service so the number of fragments can be zero.
 
 <7> It is also worthwhile having some sanity checks, these ensure that the snapshot store/load code and Aeron agree on
 where the end of the input data is.  We've used asserts, but other mechanisms, (e.g. log message, exceptions) could
@@ -632,7 +652,7 @@ Lets look briefly how the script launches the code.
 function startNode() {
     ${JAVA_HOME}/bin/java \
         -cp ../../../aeron-all/build/libs/aeron-all-${VERSION}.jar \
-        -javaagent:../../../aeron-agent/build/libs/aeron-agent-${VERSION}-all.jar \
+        -javaagent:../../../aeron-agent/build/libs/aeron-agent-${VERSION}.jar \
         -XX:BiasedLockingStartupDelay=0 \
         -XX:+UnlockExperimentalVMOptions \
         -XX:+TrustFinalNonStaticFields \
@@ -868,11 +888,11 @@ Now that the cluster is up and running and we are able to send and receive messa
 additional tools that are available for Cluster and experiment with some of the failover functionality.
 
 First thing that we are interested in is which node of the three is the leader, with this information we can try to
-shutdown the client and see if our client is able to recover.
+shutdown the leader and see if our client is able to recover.
 
 [subs = "attributes+"]
 ----
-> java -cp <AERON_HOME>/build/libs/aeron-all-{aeronVersion}.jar \
+> java -cp <AERON_HOME>/aeron-all/build/libs/aeron-all-{aeronVersion}.jar \
   io.aeron.cluster.ClusterTool node0/consensus-module list-members
 ----
 
@@ -1031,7 +1051,8 @@ Firstly lets look at the recording log.
 
 [subs="attributes+"]
 ----
-> java -cp <AERON_HOME>/build/libs/aeron-all-{aeronVersion}.jar node0/consensus-module list-members
+> java -cp <AERON_HOME>/build/libs/aeron-all-{aeronVersion}.jar \
+  io.aeron.cluster.ClusterTool node0/consensus-module recording-log
 ----
 
 Which should show a recording log with a single entry:
@@ -1044,8 +1065,8 @@ We can trigger an snapshot on the master.  This is slightly different to using t
 `ClusterControl` needs the Aeron directory for the node's media driver.
 
 ----
-> java -cp ../../../aeron-all/build/libs/aeron-all-1.25.1-SNAPSHOT.jar \
-  -Daeron.dir=/dev/shm/aeron-mike-<leaderMemberId>-driver/ io.aeron.cluster.ClusterControl SNAPSHOT
+> java -cp ../../../aeron-all/build/libs/aeron-all-{aeronVersion}.jar \
+  io.aeron.cluster.ClusterTool node2/consensus-module snapshot
 ----
 
 The recording log will now have additional entries.
