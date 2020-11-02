@@ -17,7 +17,7 @@
 = Aeron Cluster Tutorial
 :sampleBaseDir: ../../..
 :sampleSourceDir: {sampleBaseDir}/src/main/java
-:aeronVersion: 1.30.0
+:aeronVersion: 1.31.1
 :sectnums:
 :source-highlighter: prettify
 :autofit-option:
@@ -239,6 +239,7 @@ this value as the timestamp within your application state, so it will be consist
             egressMessageBuffer.putLong(PRICE_OFFSET, auction.getBestPrice());
             egressMessageBuffer.putByte(BID_SUCCEEDED_OFFSET, bidSucceeded ? (byte)1 : (byte)0);
 
+            idleStrategy.reset();
             while (session.offer(egressMessageBuffer, 0, EGRESS_MESSAGE_LENGTH) < 0)                 // <5>
             {
                 idleStrategy.idle();                                                                 // <6>
@@ -286,6 +287,7 @@ For now, our state is so simple neither of those will impact us.
         snapshotBuffer.putLong(CUSTOMER_ID_OFFSET, auction.getCurrentWinningCustomerId());    // <1>
         snapshotBuffer.putLong(PRICE_OFFSET, auction.getBestPrice());
 
+        idleStrategy.reset();
         while (snapshotPublication.offer(snapshotBuffer, 0, SNAPSHOT_MESSAGE_LENGTH) < 0)     // <2>
         {
             idleStrategy.idle();
@@ -389,12 +391,12 @@ but in the interest of simplicity we are going to specify a port range for each 
     private static final int PORT_BASE = 9000;
     private static final int PORTS_PER_NODE = 100;
     private static final int ARCHIVE_CONTROL_REQUEST_PORT_OFFSET = 1;
-    private static final int ARCHIVE_CONTROL_RESPONSE_PORT_OFFSET = 2;
-    public static final int CLIENT_FACING_PORT_OFFSET = 3;
-    private static final int MEMBER_FACING_PORT_OFFSET = 4;
-    private static final int LOG_PORT_OFFSET = 5;
-    private static final int TRANSFER_PORT_OFFSET = 6;
-    private static final int LOG_CONTROL_PORT_OFFSET = 7;
+    static final int CLIENT_FACING_PORT_OFFSET = 2;
+    private static final int MEMBER_FACING_PORT_OFFSET = 3;
+    private static final int LOG_PORT_OFFSET = 4;
+    private static final int TRANSFER_PORT_OFFSET = 5;
+    private static final int LOG_CONTROL_PORT_OFFSET = 6;
+    private static final int TERM_LENGTH = 64 * 1024;
 
     static int calculatePort(final int nodeId, final int offset)
     {
@@ -408,7 +410,7 @@ but in the interest of simplicity we are going to specify a port range for each 
         final int port = calculatePort(nodeId, portOffset);
         return new ChannelUriStringBuilder()
             .media("udp")
-            .termLength(64 * 1024)
+            .termLength(TERM_LENGTH)
             .endpoint(hostname + ":" + port)
             .build();
     }
@@ -477,6 +479,7 @@ special in the configuration in the Media Driver specific to Cluster.
 [source, Java, indent=0, options="nowrap"]
 ----
         final Archive.Context archiveContext = new Archive.Context()
+            .aeronDirectoryName(aeronDirName)
             .archiveDir(new File(baseDir, "archive"))
             .controlChannel(udpChannel(nodeId, "localhost", ARCHIVE_CONTROL_REQUEST_PORT_OFFSET))
             .localControlChannel("aeron:ipc?term-length=64k")
@@ -495,13 +498,13 @@ the Media Driver. The `controlChannel` uses node specific port in the constructi
             .lock(NoOpLock.INSTANCE)
             .controlRequestChannel(archiveContext.controlChannel())
             .controlRequestStreamId(archiveContext.controlStreamId())
-            .controlResponseChannel(udpChannel(nodeId, "localhost", ARCHIVE_CONTROL_RESPONSE_PORT_OFFSET))
+            .controlResponseChannel("aeron:udp?endpoint=localhost:0|term-length=64k")
             .aeronDirectoryName(aeronDirName);
 ----
 
 Because Cluster's Consensus Module requires that we write a log file to support the Raft protocol, we need a client for
-the constructed Archive for it to use. The client needs a channel to receive responses back from the cluster, so again
-we are using the node specific port to prevent collisions.
+the constructed Archive for it to use. The client needs a channel to receive responses back from the cluster, so we are
+using port 0 to prevent collisions and have the port to be assigned by the OS from the ephemeral port range.
 
 ==== Consensus Module
 
@@ -659,7 +662,7 @@ function startNode() {
         -Daeron.event.cluster.log=all \
         -Daeron.cluster.tutorial.nodeId=$1 \
         ${JVM_OPTS} ${ADD_OPENS} \
-        io.aeron.samples.tutorial.cluster.BasicAuctionClusteredServiceNode > logs/cluster-$1.log &
+        io.aeron.samples.cluster.tutorial.BasicAuctionClusteredServiceNode > logs/cluster-$1.log &
 }
 
 function startAll() {
@@ -692,8 +695,6 @@ public class BasicAuctionClusterClient implements EgressListener
 ----
 [source, Java, indent=0, options="nowrap"]
 ----
-        final int egressPort = 19000 + customerId;
-
         try (
             MediaDriver mediaDriver = MediaDriver.launchEmbedded(new MediaDriver.Context()                      // <1>
                 .threadingMode(ThreadingMode.SHARED)
@@ -702,7 +703,7 @@ public class BasicAuctionClusterClient implements EgressListener
             AeronCluster aeronCluster = AeronCluster.connect(
                 new AeronCluster.Context()
                 .egressListener(client)                                                                         // <2>
-                .egressChannel("aeron:udp?endpoint=localhost:" + egressPort)                                    // <3>
+                .egressChannel("aeron:udp?endpoint=localhost:0")                                                // <3>
                 .aeronDirectoryName(mediaDriver.aeronDirectoryName())
                 .ingressChannel("aeron:udp")                                                                    // <4>
                 .ingressEndpoints(ingressEndpoints)))                                                           // <5>
@@ -719,9 +720,9 @@ also avoiding using the media drivers that each of the cluster nodes are using.
 cluster events (e.g. new elected leaders).
 
 <3> Specify the channel to receive egress responses back from the cluster. In our case we are using a UDP unicast
-response, which will limit responses to the session that sent the ingress message. We are adjusting the port per client
-to allow for multiple clients on the same machine with multiple media drivers. For a single media driver this would not
-be necessary.
+response, which will limit responses to the session that sent the ingress message. We are using port 0 to allow for
+multiple clients on the same machine with multiple media drivers and to avoid having to specify an actual port per
+client.
 
 +
 
@@ -755,6 +756,7 @@ second of the two items that are connected at start up. This class provides an A
         actionBidBuffer.putLong(CUSTOMER_ID_OFFSET, customerId);
         actionBidBuffer.putLong(PRICE_OFFSET, price);
 
+        idleStrategy.reset();
         while (aeronCluster.offer(actionBidBuffer, 0, BID_MESSAGE_LENGTH) < 0)    // <2>
         {
             idleStrategy.idle(aeronCluster.pollEgress());                         // <3>
@@ -1058,11 +1060,10 @@ Which should show a recording log with a single entry:
 RecordingLog{entries=[Entry{recordingId=0, leadershipTermId=0, termBaseLogPosition=0, logPosition=-1, timestamp=1579569542227, serviceId=-1, type=0, isValid=true, entryIndex=0}], cacheIndex={0=0}}
 ----
 
-We can trigger a snapshot on the leader. This is slightly different to using the `ClusterTool` in that the
-`ClusterControl` needs the Aeron directory for the node's media driver.
+We can trigger a snapshot on the leader.
 
 ----
-> java -cp ../../../aeron-all/build/libs/aeron-all-{aeronVersion}.jar \
+> java -cp <AERON_HOME>/build/libs/aeron-all-{aeronVersion}.jar \
   io.aeron.cluster.ClusterTool node2/consensus-module snapshot
 ----
 
